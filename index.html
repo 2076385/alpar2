@@ -141,17 +141,28 @@
       filter: drop-shadow(0 18px 36px rgba(0, 0, 0, 0.52));
     }
 
-    /* Tek sayfa görünümü: orijinal oran korunur */
+    /* Orijinal en-boy oranı korunarak ortalanır (bozulma/kırpma olmaz) */
     .page {
-      background: #ffffff;
+      background: transparent;
       overflow: hidden;
       position: relative;
     }
 
-    .page canvas {
+    .page-inner {
       width: 100%;
       height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .page-inner canvas {
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
       display: block;
+      background: #ffffff;
     }
 
     .page-placeholder {
@@ -369,7 +380,8 @@
       pdfPath: customPdf || `./alpar2.pdf?v=${encodeURIComponent(cacheVersion)}`,
       title: "ALPAR - Anadolu'nun Bilge Parsı",
       fastScale: 1.6,
-      zoomScale: 2.6
+      zoomScale: 2.6,
+      combineFirstTwo: true
     };
 
     pdfjsLib.GlobalWorkerOptions.workerSrc =
@@ -380,8 +392,11 @@
     let pdfDoc = null;
     let pageFlip = null;
     let totalPages = 0;
-    let pageAspectRatio = 0.707;
-    let currentPageIndex = 0;
+    let slides = [];
+    let maxSlideRatio = 1.414;
+    let minSlideRatio = 0.707;
+    let allSameAspect = true;
+    let currentSlideIndex = 0;
 
     let soundOn = true;
     let zoomLevel = 1;
@@ -391,8 +406,8 @@
     let startX = 0;
     let startY = 0;
 
-    const pageCanvases = {};
-    const renderedScales = {};
+    const slideCanvases = {};
+    const renderedRanks = {};
     const renderTasks = {};
 
     let audioCtx = null;
@@ -432,7 +447,7 @@
       } catch (_) {}
     }
 
-    // Her ekran boyutunda yalnızca tek sayfanın tam sığacağı ölçüyü hesaplar
+    // Birleşik ilk görünüm (1-2) ve sonraki tekil sayfalar için en uygun alanı hesaplar
     function calcDimensions() {
       const stage = document.getElementById("stage");
       const isMobile = window.innerWidth < 768;
@@ -441,94 +456,157 @@
       const availW = Math.max(240, stage.clientWidth - padX);
       const availH = Math.max(280, stage.clientHeight - padY);
 
-      let targetH = availH;
-      let targetW = targetH * pageAspectRatio;
-
-      if (targetW > availW) {
-        targetW = availW;
-        targetH = targetW / pageAspectRatio;
-      }
-
-      const singleW = Math.max(180, Math.floor(targetW));
-      const singleH = Math.max(240, Math.floor(targetH));
+      const heightForMin = Math.floor(availW / minSlideRatio);
+      const singleH = Math.max(240, Math.min(availH, heightForMin));
+      const singleW = Math.max(180, Math.min(availW, Math.round(singleH * maxSlideRatio)));
 
       return { singleW, singleH };
     }
 
-    function paintPageToDOM(pageNum) {
-      const source = pageCanvases[pageNum];
-      const target = document.getElementById(`canvas-${pageNum}`);
+    function paintSlideToDOM(slideIdx) {
+      const source = slideCanvases[slideIdx];
+      const target = document.getElementById(`canvas-${slideIdx}`);
       if (source && target) {
         target.width = source.width;
         target.height = source.height;
         target.getContext("2d", { alpha: false }).drawImage(source, 0, 0);
-        const placeholder = document.getElementById(`ph-${pageNum}`);
+        const placeholder = document.getElementById(`ph-${slideIdx}`);
         if (placeholder) placeholder.remove();
       }
     }
 
-    async function renderPage(pageNum, scale) {
-      if (pageNum < 1 || pageNum > totalPages) return;
-      if ((renderedScales[pageNum] || 0) >= scale) return;
-      if (renderTasks[pageNum]) return renderTasks[pageNum];
+    async function renderSlide(slideIdx, scaleMode = "fast") {
+      if (slideIdx < 0 || slideIdx >= slides.length) return;
+      const targetRank = scaleMode === "zoom" ? 2 : 1;
+      if ((renderedRanks[slideIdx] || 0) >= targetRank) return;
+      if (renderTasks[slideIdx]) return renderTasks[slideIdx];
 
-      renderTasks[pageNum] = (async () => {
+      renderTasks[slideIdx] = (async () => {
         try {
-          const page = await pdfDoc.getPage(pageNum);
-          const viewport = page.getViewport({ scale });
+          const slide = slides[slideIdx];
+          const baseScale = scaleMode === "zoom" ? CONFIG.zoomScale : CONFIG.fastScale;
 
-          const offscreen = document.createElement("canvas");
-          offscreen.width = Math.floor(viewport.width);
-          offscreen.height = Math.floor(viewport.height);
-          const offCtx = offscreen.getContext("2d", { alpha: false });
+          if (slide.pages.length === 1) {
+            const page = await pdfDoc.getPage(slide.pages[0]);
+            const vpRaw = page.getViewport({ scale: 1 });
+            const maxDim = scaleMode === "zoom" ? 3200 : 2000;
+            const effScale = Math.min(baseScale, maxDim / Math.max(vpRaw.width, vpRaw.height));
+            const viewport = page.getViewport({ scale: effScale });
 
-          await page.render({ canvasContext: offCtx, viewport }).promise;
+            const offscreen = document.createElement("canvas");
+            offscreen.width = Math.max(1, Math.floor(viewport.width));
+            offscreen.height = Math.max(1, Math.floor(viewport.height));
+            const offCtx = offscreen.getContext("2d", { alpha: false });
+            offCtx.fillStyle = "#ffffff";
+            offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
 
-          pageCanvases[pageNum] = offscreen;
-          paintPageToDOM(pageNum);
+            await page.render({ canvasContext: offCtx, viewport }).promise;
+            slideCanvases[slideIdx] = offscreen;
+          } else {
+            // İlk iki sayfayı yan yana tek görsel olarak birleştir
+            const p1 = await pdfDoc.getPage(slide.pages[0]);
+            const p2 = await pdfDoc.getPage(slide.pages[1]);
+            const vp1Raw = p1.getViewport({ scale: 1 });
+            const vp2Raw = p2.getViewport({ scale: 1 });
 
-          const thumbImg = document.getElementById(`thumb-img-${pageNum}`);
-          if (thumbImg && !thumbImg.src) {
-            thumbImg.src = offscreen.toDataURL("image/jpeg", 0.65);
+            const totalRawW = vp1Raw.width + vp2Raw.width * (vp1Raw.height / vp2Raw.height);
+            const maxCombinedW = scaleMode === "zoom" ? 3400 : 2400;
+            const maxCombinedH = scaleMode === "zoom" ? 2600 : 1800;
+            const effScale = Math.min(
+              baseScale,
+              maxCombinedW / totalRawW,
+              maxCombinedH / vp1Raw.height
+            );
+
+            const targetH = Math.max(1, Math.floor(vp1Raw.height * effScale));
+            const vp1 = p1.getViewport({ scale: targetH / vp1Raw.height });
+            const vp2 = p2.getViewport({ scale: targetH / vp2Raw.height });
+
+            const c1 = document.createElement("canvas");
+            c1.width = Math.max(1, Math.floor(vp1.width));
+            c1.height = targetH;
+            const ctx1 = c1.getContext("2d", { alpha: false });
+            ctx1.fillStyle = "#ffffff";
+            ctx1.fillRect(0, 0, c1.width, c1.height);
+
+            const c2 = document.createElement("canvas");
+            c2.width = Math.max(1, Math.floor(vp2.width));
+            c2.height = targetH;
+            const ctx2 = c2.getContext("2d", { alpha: false });
+            ctx2.fillStyle = "#ffffff";
+            ctx2.fillRect(0, 0, c2.width, c2.height);
+
+            await Promise.all([
+              p1.render({ canvasContext: ctx1, viewport: vp1 }).promise,
+              p2.render({ canvasContext: ctx2, viewport: vp2 }).promise
+            ]);
+
+            const offscreen = document.createElement("canvas");
+            offscreen.width = c1.width + c2.width;
+            offscreen.height = targetH;
+            const offCtx = offscreen.getContext("2d", { alpha: false });
+            offCtx.fillStyle = "#ffffff";
+            offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
+
+            offCtx.drawImage(c1, 0, 0);
+            offCtx.drawImage(c2, c1.width, 0);
+
+            // Orta çizgide hafif kitap kat izi
+            const creaseW = Math.max(8, Math.round(offscreen.width * 0.015));
+            const gradL = offCtx.createLinearGradient(c1.width - creaseW, 0, c1.width, 0);
+            gradL.addColorStop(0, "rgba(0, 0, 0, 0)");
+            gradL.addColorStop(1, "rgba(0, 0, 0, 0.12)");
+            offCtx.fillStyle = gradL;
+            offCtx.fillRect(c1.width - creaseW, 0, creaseW, targetH);
+
+            const gradR = offCtx.createLinearGradient(c1.width, 0, c1.width + creaseW, 0);
+            gradR.addColorStop(0, "rgba(0, 0, 0, 0.10)");
+            gradR.addColorStop(1, "rgba(0, 0, 0, 0)");
+            offCtx.fillStyle = gradR;
+            offCtx.fillRect(c1.width, 0, creaseW, targetH);
+
+            slideCanvases[slideIdx] = offscreen;
           }
 
-          renderedScales[pageNum] = scale;
+          paintSlideToDOM(slideIdx);
+
+          const thumbImg = document.getElementById(`thumb-img-${slideIdx}`);
+          if (thumbImg && !thumbImg.src) {
+            thumbImg.src = slideCanvases[slideIdx].toDataURL("image/jpeg", 0.65);
+          }
+
+          renderedRanks[slideIdx] = targetRank;
         } finally {
-          delete renderTasks[pageNum];
+          delete renderTasks[slideIdx];
         }
       })();
 
-      return renderTasks[pageNum];
+      return renderTasks[slideIdx];
     }
 
-    function prioritizePages(currentOneBased, targetScale = CONFIG.fastScale) {
-      const list = [
-        currentOneBased,
-        currentOneBased + 1,
-        currentOneBased + 2,
-        currentOneBased - 1
-      ];
-      list.forEach((p) => {
-        if (p >= 1 && p <= totalPages) renderPage(p, targetScale);
+    function prioritizeSlides(currentIdx, scaleMode = "fast") {
+      const list = [currentIdx, currentIdx + 1, currentIdx + 2, currentIdx - 1];
+      list.forEach((idx) => {
+        if (idx >= 0 && idx < slides.length) renderSlide(idx, scaleMode);
       });
     }
 
     async function renderRemainingInBackground() {
-      for (let p = 1; p <= totalPages; p++) {
-        await renderPage(p, CONFIG.fastScale);
+      for (let i = 0; i < slides.length; i++) {
+        await renderSlide(i, "fast");
         await new Promise((r) => setTimeout(r, 15));
       }
     }
 
-    function updateUI(zeroBasedIndex) {
-      currentPageIndex = zeroBasedIndex;
-      const current = zeroBasedIndex + 1;
-      document.getElementById("pageIndicator").textContent = `${current} / ${totalPages}`;
-      document.getElementById("prevBtn").disabled = current <= 1;
-      document.getElementById("nextBtn").disabled = current >= totalPages;
+    function updateUI(slideIdx) {
+      currentSlideIndex = slideIdx;
+      const slide = slides[slideIdx];
+      document.getElementById("pageIndicator").textContent = `${slide.label} / ${totalPages}`;
+      document.getElementById("prevBtn").disabled = slideIdx <= 0;
+      document.getElementById("nextBtn").disabled = slideIdx >= slides.length - 1;
 
       document.querySelectorAll(".thumb-item").forEach((el, idx) => {
-        el.classList.toggle("active", idx === zeroBasedIndex);
+        el.classList.toggle("active", idx === slideIdx);
       });
     }
 
@@ -541,7 +619,6 @@
 
       const dims = calcDimensions();
 
-      // Kapsayıcıyı tek sayfa genişliğine sabitleyerek 2 sayfa moduna geçişi engeller
       zoomWrapper.style.width = `${dims.singleW}px`;
       zoomWrapper.style.height = `${dims.singleH}px`;
       zoomWrapper.innerHTML = `<div id="flipbook"></div>`;
@@ -551,15 +628,17 @@
       flipbookEl.style.height = `${dims.singleH}px`;
       flipbookEl.style.maxWidth = `${dims.singleW}px`;
 
-      for (let i = 1; i <= totalPages; i++) {
+      slides.forEach((slide, idx) => {
         const pageDiv = document.createElement("div");
         pageDiv.className = "page";
         pageDiv.innerHTML = `
-          <canvas id="canvas-${i}"></canvas>
-          <div class="page-placeholder" id="ph-${i}">Sayfa ${i}</div>
+          <div class="page-inner">
+            <canvas id="canvas-${idx}"></canvas>
+            <div class="page-placeholder" id="ph-${idx}">Sayfa ${slide.label}</div>
+          </div>
         `;
         flipbookEl.appendChild(pageDiv);
-      }
+      });
 
       pageFlip = new St.PageFlip(flipbookEl, {
         width: dims.singleW,
@@ -569,7 +648,7 @@
         minHeight: dims.singleH,
         maxHeight: dims.singleH,
         size: "fixed",
-        maxShadowOpacity: 0.45,
+        maxShadowOpacity: allSameAspect ? 0.45 : 0.18,
         showCover: false,
         usePortrait: true,
         startPage: startIndex,
@@ -581,15 +660,15 @@
 
       pageFlip.loadFromHTML(document.querySelectorAll(".page"));
 
-      for (let i = 1; i <= totalPages; i++) {
-        if (pageCanvases[i]) paintPageToDOM(i);
+      for (let i = 0; i < slides.length; i++) {
+        if (slideCanvases[i]) paintSlideToDOM(i);
       }
 
       pageFlip.on("flip", (e) => {
         playFlipSound();
         updateUI(e.data);
-        const scale = zoomLevel > 1.2 ? CONFIG.zoomScale : CONFIG.fastScale;
-        prioritizePages(e.data + 1, scale);
+        const mode = zoomLevel > 1.2 ? "zoom" : "fast";
+        prioritizeSlides(e.data, mode);
       });
 
       updateUI(startIndex);
@@ -601,28 +680,52 @@
         pdfDoc = await loadingTask.promise;
         totalPages = pdfDoc.numPages;
 
-        const firstPage = await pdfDoc.getPage(1);
-        const rawViewport = firstPage.getViewport({ scale: 1 });
-        pageAspectRatio = rawViewport.width / rawViewport.height;
+        // Tüm sayfaların en-boy oranlarını oku
+        const rawSizes = {};
+        for (let p = 1; p <= totalPages; p++) {
+          const pg = await pdfDoc.getPage(p);
+          const vp = pg.getViewport({ scale: 1 });
+          rawSizes[p] = { w: vp.width, h: vp.height, ratio: vp.width / vp.height };
+        }
+
+        slides = [];
+        if (CONFIG.combineFirstTwo && totalPages >= 2) {
+          const r1 = rawSizes[1];
+          const r2 = rawSizes[2];
+          const combinedRatio = (r1.w + r2.w * (r1.h / r2.h)) / r1.h;
+          slides.push({ pages: [1, 2], label: "1-2", ratio: combinedRatio });
+          for (let p = 3; p <= totalPages; p++) {
+            slides.push({ pages: [p], label: `${p}`, ratio: rawSizes[p].ratio });
+          }
+        } else {
+          for (let p = 1; p <= totalPages; p++) {
+            slides.push({ pages: [p], label: `${p}`, ratio: rawSizes[p].ratio });
+          }
+        }
+
+        const ratios = slides.map((s) => s.ratio);
+        maxSlideRatio = Math.max(...ratios);
+        minSlideRatio = Math.min(...ratios);
+        allSameAspect = (maxSlideRatio / minSlideRatio) < 1.15;
 
         const thumbDrawer = document.getElementById("thumbDrawer");
-        for (let i = 1; i <= totalPages; i++) {
+        slides.forEach((slide, idx) => {
           const thumb = document.createElement("div");
-          thumb.className = "thumb-item" + (i === 1 ? " active" : "");
-          thumb.innerHTML = `<img id="thumb-img-${i}" alt="Sayfa ${i}" /><span>${i}</span>`;
+          thumb.className = "thumb-item" + (idx === 0 ? " active" : "");
+          thumb.innerHTML = `<img id="thumb-img-${idx}" alt="Sayfa ${slide.label}" /><span>${slide.label}</span>`;
           thumb.addEventListener("click", () => {
-            if (pageFlip) pageFlip.flip(i - 1);
+            if (pageFlip) pageFlip.flip(idx);
           });
           thumbDrawer.appendChild(thumb);
-        }
+        });
 
         mountFlipbook(0);
 
-        await renderPage(1, CONFIG.fastScale);
+        await renderSlide(0, "fast");
         document.getElementById("loader").classList.add("hidden");
         updateUI(0);
 
-        prioritizePages(1, CONFIG.fastScale);
+        prioritizeSlides(0, "fast");
         renderRemainingInBackground();
       } catch (err) {
         console.error(err);
@@ -636,7 +739,7 @@
       if (!pdfDoc) return;
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
-        mountFlipbook(currentPageIndex);
+        mountFlipbook(currentSlideIndex);
       }, 150);
     });
 
@@ -650,7 +753,7 @@
       } else {
         zoomWrapper.classList.add("is-zoomed");
         if (pageFlip) {
-          prioritizePages(pageFlip.getCurrentPageIndex() + 1, CONFIG.zoomScale);
+          prioritizeSlides(pageFlip.getCurrentPageIndex(), "zoom");
         }
       }
       zoomWrapper.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomLevel})`;
