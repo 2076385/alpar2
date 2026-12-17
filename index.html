@@ -63,7 +63,7 @@
       padding: 4px 12px;
       border-radius: 999px;
       font-size: 13px;
-      font-variant-numeric: tabular-nums;    
+      font-variant-numeric: tabular-nums;
     }
 
     .controls {
@@ -125,6 +125,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      flex-shrink: 0;
       transform-origin: center center;
       transition: transform 0.18s ease-out;
     }
@@ -133,14 +134,14 @@
     .zoom-wrapper.is-dragging { cursor: grabbing; transition: none; }
 
     #flipbook {
-      transition: transform 0.32s ease;
+      flex-shrink: 0;
     }
 
     .stf__block {
       filter: drop-shadow(0 18px 36px rgba(0, 0, 0, 0.52));
     }
 
-    /* Sayfalar orijinal oranıyla tam sığdırılır */
+    /* Tek sayfa görünümü: orijinal oran korunur */
     .page {
       background: #ffffff;
       overflow: hidden;
@@ -151,29 +152,6 @@
       width: 100%;
       height: 100%;
       display: block;
-    }
-
-    /* Orta cilt gölgesi */
-    .page.--left::after {
-      content: "";
-      position: absolute;
-      top: 0;
-      right: 0;
-      width: 26px;
-      height: 100%;
-      background: linear-gradient(to left, rgba(0, 0, 0, 0.16), transparent);
-      pointer-events: none;
-    }
-
-    .page.--right::after {
-      content: "";
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 26px;
-      height: 100%;
-      background: linear-gradient(to right, rgba(0, 0, 0, 0.14), transparent);
-      pointer-events: none;
     }
 
     .page-placeholder {
@@ -384,8 +362,6 @@
 
   <script>
     const urlParams = new URLSearchParams(window.location.search);
-    // PDF her güncellendiğinde "2" değerini "3", "4" yapabilirsiniz.
-    // (Her açılışta önbelleği yoksayıp her zaman en yenisini çekmek için "2" yerine Date.now() yazabilirsiniz.)
     const cacheVersion = urlParams.get("v") || "2";
     const customPdf = urlParams.get("pdf");
 
@@ -405,7 +381,6 @@
     let pageFlip = null;
     let totalPages = 0;
     let pageAspectRatio = 0.707;
-    let currentIsPortrait = false;
     let currentPageIndex = 0;
 
     let soundOn = true;
@@ -457,7 +432,7 @@
       } catch (_) {}
     }
 
-    // Sahne alanına göre tek sayfanın tam sığacağı en-boy pikselini hesaplar
+    // Her ekran boyutunda yalnızca tek sayfanın tam sığacağı ölçüyü hesaplar
     function calcDimensions() {
       const stage = document.getElementById("stage");
       const isMobile = window.innerWidth < 768;
@@ -466,21 +441,18 @@
       const availW = Math.max(240, stage.clientWidth - padX);
       const availH = Math.max(280, stage.clientHeight - padY);
 
-      const isPortrait = isMobile || availW < availH * 0.95;
-      const spreadRatio = isPortrait ? pageAspectRatio : pageAspectRatio * 2;
-
       let targetH = availH;
-      let targetSpreadW = targetH * spreadRatio;
+      let targetW = targetH * pageAspectRatio;
 
-      if (targetSpreadW > availW) {
-        targetSpreadW = availW;
-        targetH = targetSpreadW / spreadRatio;
+      if (targetW > availW) {
+        targetW = availW;
+        targetH = targetW / pageAspectRatio;
       }
 
-      const singleW = Math.max(180, Math.floor(isPortrait ? targetSpreadW : targetSpreadW / 2));
+      const singleW = Math.max(180, Math.floor(targetW));
       const singleH = Math.max(240, Math.floor(targetH));
 
-      return { singleW, singleH, isPortrait };
+      return { singleW, singleH };
     }
 
     function paintPageToDOM(pageNum) {
@@ -548,22 +520,6 @@
       }
     }
 
-    function centerCoverIfNeeded(zeroBasedIndex) {
-      const flipbookEl = document.getElementById("flipbook");
-      if (!flipbookEl) return;
-      if (currentIsPortrait) {
-        flipbookEl.style.transform = "translateX(0)";
-        return;
-      }
-      if (zeroBasedIndex === 0) {
-        flipbookEl.style.transform = "translateX(-25%)";
-      } else if (totalPages % 2 === 0 && zeroBasedIndex === totalPages - 1) {
-        flipbookEl.style.transform = "translateX(25%)";
-      } else {
-        flipbookEl.style.transform = "translateX(0)";
-      }
-    }
-
     function updateUI(zeroBasedIndex) {
       currentPageIndex = zeroBasedIndex;
       const current = zeroBasedIndex + 1;
@@ -574,8 +530,6 @@
       document.querySelectorAll(".thumb-item").forEach((el, idx) => {
         el.classList.toggle("active", idx === zeroBasedIndex);
       });
-
-      centerCoverIfNeeded(zeroBasedIndex);
     }
 
     function mountFlipbook(startIndex = 0) {
@@ -585,11 +539,17 @@
         pageFlip = null;
       }
 
-      zoomWrapper.innerHTML = `<div id="flipbook"></div>`;
-      const flipbookEl = document.getElementById("flipbook");
-
       const dims = calcDimensions();
-      currentIsPortrait = dims.isPortrait;
+
+      // Kapsayıcıyı tek sayfa genişliğine sabitleyerek 2 sayfa moduna geçişi engeller
+      zoomWrapper.style.width = `${dims.singleW}px`;
+      zoomWrapper.style.height = `${dims.singleH}px`;
+      zoomWrapper.innerHTML = `<div id="flipbook"></div>`;
+
+      const flipbookEl = document.getElementById("flipbook");
+      flipbookEl.style.width = `${dims.singleW}px`;
+      flipbookEl.style.height = `${dims.singleH}px`;
+      flipbookEl.style.maxWidth = `${dims.singleW}px`;
 
       for (let i = 1; i <= totalPages; i++) {
         const pageDiv = document.createElement("div");
@@ -604,12 +564,16 @@
       pageFlip = new St.PageFlip(flipbookEl, {
         width: dims.singleW,
         height: dims.singleH,
+        minWidth: dims.singleW,
+        maxWidth: dims.singleW,
+        minHeight: dims.singleH,
+        maxHeight: dims.singleH,
         size: "fixed",
         maxShadowOpacity: 0.45,
-        showCover: true,
-        usePortrait: dims.isPortrait,
+        showCover: false,
+        usePortrait: true,
         startPage: startIndex,
-        flippingTime: 600,
+        flippingTime: 550,
         swipeDistance: 25,
         showPageCorners: true,
         mobileScrollSupport: false
