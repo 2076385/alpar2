@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <title>ALPAR - Anadolu'nun Bilge Parsı</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.min.js"></script>
+  <style>
+    :root {
+      --bg-dark: #141c18;
+      --bar-bg: rgba(20, 28, 24, 0.92);
+      --accent: #2e7d32;
+      --text: #f3f6f4;
+      --muted: #9eb0a6;
+      --border: rgba(255, 255, 255, 0.12);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at center, #223029 0%, var(--bg-dark) 100%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+    }
+
+    /* Üst Kontrol Çubuğu */
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 52px;
+      background: var(--bar-bg);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      z-index: 50;
+    }
+
+    .doc-title {
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 38vw;
+    }
+
+    .page-badge {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--border);
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;    
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn {
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid var(--border);
+      color: var(--text);
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 13px;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .btn:hover {
+      background: rgba(255, 255, 255, 0.16);
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+
+    .btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .btn svg {
+      width: 16px;
+      height: 16px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    /* Ana Sahne */
+    .stage {
+      position: fixed;
+      top: 52px;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .zoom-wrapper {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transform-origin: center center;
+      transition: transform 0.18s ease-out;
+    }
+
+    .zoom-wrapper.is-zoomed { cursor: grab; }
+    .zoom-wrapper.is-dragging { cursor: grabbing; transition: none; }
+
+    #flipbook {
+      transition: transform 0.32s ease;
+    }
+
+    .stf__block {
+      filter: drop-shadow(0 18px 36px rgba(0, 0, 0, 0.52));
+    }
+
+    /* Sayfalar orijinal oranıyla tam sığdırılır */
+    .page {
+      background: #ffffff;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .page canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* Orta cilt gölgesi */
+    .page.--left::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 26px;
+      height: 100%;
+      background: linear-gradient(to left, rgba(0, 0, 0, 0.16), transparent);
+      pointer-events: none;
+    }
+
+    .page.--right::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 26px;
+      height: 100%;
+      background: linear-gradient(to right, rgba(0, 0, 0, 0.14), transparent);
+      pointer-events: none;
+    }
+
+    .page-placeholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #6b7280;
+      font-size: 13px;
+      background: #f9fafb;
+    }
+
+    /* Sağ / Sol Gezinme Okları */
+    .nav-arrow {
+      position: fixed;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      background: var(--bar-bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 40;
+      transition: background 0.15s, transform 0.15s;
+    }
+
+    .nav-arrow:hover {
+      background: var(--accent);
+      transform: translateY(-50%) scale(1.06);
+    }
+
+    .nav-arrow:disabled {
+      opacity: 0.3;
+      cursor: default;
+      pointer-events: none;
+    }
+
+    .nav-prev { left: 12px; }
+    .nav-next { right: 12px; }
+
+    /* Küçük Resim (Thumbnail) Çekmecesi */
+    .thumb-drawer {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 136px;
+      background: var(--bar-bg);
+      backdrop-filter: blur(12px);
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 20px;
+      overflow-x: auto;
+      transform: translateY(100%);
+      transition: transform 0.25s ease;
+      z-index: 45;
+    }
+
+    .thumb-drawer.open { transform: translateY(0); }
+
+    .thumb-item {
+      flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      opacity: 0.72;
+      transition: opacity 0.15s, transform 0.15s;
+    }
+
+    .thumb-item:hover,
+    .thumb-item.active {
+      opacity: 1;
+      transform: translateY(-2px);
+    }
+
+    .thumb-item img {
+      height: 86px;
+      width: auto;
+      border-radius: 4px;
+      border: 2px solid transparent;
+      background: #fff;
+    }
+
+    .thumb-item.active img { border-color: #4caf50; }
+    .thumb-item span { font-size: 11px; color: var(--muted); }
+
+    /* Yükleme ve Hata Ekranı */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      background: var(--bg-dark);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      z-index: 100;
+      text-align: center;
+      padding: 24px;
+    }
+
+    .overlay.hidden { display: none; }
+
+    .spinner {
+      width: 36px;
+      height: 36px;
+      border: 3px solid rgba(255, 255, 255, 0.15);
+      border-top-color: #4caf50;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .error-card {
+      max-width: 460px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      border-radius: 12px;
+      padding: 20px;
+      line-height: 1.55;
+      font-size: 14px;
+    }
+
+    .error-card h3 {
+      color: #fca5a5;
+      margin-bottom: 8px;
+      font-size: 16px;
+    }
+
+    @media (max-width: 640px) {
+      .nav-arrow { width: 34px; height: 34px; }
+      .nav-prev { left: 6px; }
+      .nav-next { right: 6px; }
+      .btn-label { display: none; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- İlk Yükleme Göstergesi -->
+  <div id="loader" class="overlay">
+    <div class="spinner"></div>
+    <div id="loaderText">Katalog hazırlanıyor...</div>
+  </div>
+
+  <!-- Hata Bilgilendirmesi -->
+  <div id="errorOverlay" class="overlay hidden">
+    <div class="error-card">
+      <h3>PDF Dosyası Bulunamadı</h3>
+      <p id="errorMessage">
+        Aynı dizinde <strong>alpar2.pdf</strong> dosyasının bulunduğundan ve dosya adının tamamen küçük harfle yazıldığından emin olun.
+      </p>
+    </div>
+  </div>
+
+  <!-- Üst Menü -->
+  <header class="topbar">
+    <div class="doc-title" id="docTitle">ALPAR - Anadolu'nun Bilge Parsı</div>
+    <div class="page-badge" id="pageIndicator">- / -</div>
+    <div class="controls">
+      <button class="btn" id="thumbsBtn" title="Tüm Sayfalar">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        <span class="btn-label">Sayfalar</span>
+      </button>
+      <button class="btn" id="zoomOutBtn" title="Uzaklaştır">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+      </button>
+      <button class="btn" id="zoomInBtn" title="Yakınlaştır">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+      </button>
+      <button class="btn active" id="soundBtn" title="Sayfa Sesi">
+        <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+      </button>
+      <button class="btn" id="fullscreenBtn" title="Tam Ekran">
+        <svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Katalog Alanı -->
+  <main class="stage" id="stage">
+    <button class="nav-arrow nav-prev" id="prevBtn" title="Önceki Sayfa">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 18 9 12 15 6"/></svg>
+    </button>
+
+    <div class="zoom-wrapper" id="zoomWrapper">
+      <div id="flipbook"></div>
+    </div>
+
+    <button class="nav-arrow nav-next" id="nextBtn" title="Sonraki Sayfa">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
+    </button>
+  </main>
+
+  <!-- Alt Küçük Resimler Şeridi -->
+  <div class="thumb-drawer" id="thumbDrawer"></div>
+
+  <script>
+    const urlParams = new URLSearchParams(window.location.search);
+    // PDF her güncellendiğinde "2" değerini "3", "4" yapabilirsiniz.
+    // (Her açılışta önbelleği yoksayıp her zaman en yenisini çekmek için "2" yerine Date.now() yazabilirsiniz.)
+    const cacheVersion = urlParams.get("v") || "2";
+    const customPdf = urlParams.get("pdf");
+
+    const CONFIG = {
+      pdfPath: customPdf || `./alpar2.pdf?v=${encodeURIComponent(cacheVersion)}`,
+      title: "ALPAR - Anadolu'nun Bilge Parsı",
+      fastScale: 1.6,
+      zoomScale: 2.6
+    };
+
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+    document.getElementById("docTitle").textContent = CONFIG.title;
+
+    let pdfDoc = null;
+    let pageFlip = null;
+    let totalPages = 0;
+    let pageAspectRatio = 0.707;
+    let currentIsPortrait = false;
+    let currentPageIndex = 0;
+
+    let soundOn = true;
+    let zoomLevel = 1;
+    let panX = 0;
+    let panY = 0;
+    let isDragging = false;
+    let startX = 0;
+    let startY = 0;
+
+    const pageCanvases = {};
+    const renderedScales = {};
+    const renderTasks = {};
+
+    let audioCtx = null;
+    function playFlipSound() {
+      if (!soundOn) return;
+      try {
+        if (!audioCtx) {
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === "suspended") audioCtx.resume();
+
+        const duration = 0.16;
+        const bufferSize = Math.floor(audioCtx.sampleRate * duration);
+        const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          const env = Math.sin((i / bufferSize) * Math.PI);
+          data[i] = (Math.random() * 2 - 1) * env * 0.25;
+        }
+
+        const noise = audioCtx.createBufferSource();
+        noise.buffer = buffer;
+
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.frequency.setValueAtTime(1100, audioCtx.currentTime);
+        filter.Q.value = 0.9;
+
+        const gain = audioCtx.createGain();
+        gain.gain.setValueAtTime(0.35, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(audioCtx.destination);
+        noise.start();
+      } catch (_) {}
+    }
+
+    // Sahne alanına göre tek sayfanın tam sığacağı en-boy pikselini hesaplar
+    function calcDimensions() {
+      const stage = document.getElementById("stage");
+      const isMobile = window.innerWidth < 768;
+      const padX = isMobile ? 24 : 116;
+      const padY = isMobile ? 20 : 32;
+      const availW = Math.max(240, stage.clientWidth - padX);
+      const availH = Math.max(280, stage.clientHeight - padY);
+
+      const isPortrait = isMobile || availW < availH * 0.95;
+      const spreadRatio = isPortrait ? pageAspectRatio : pageAspectRatio * 2;
+
+      let targetH = availH;
+      let targetSpreadW = targetH * spreadRatio;
+
+      if (targetSpreadW > availW) {
+        targetSpreadW = availW;
+        targetH = targetSpreadW / spreadRatio;
+      }
+
+      const singleW = Math.max(180, Math.floor(isPortrait ? targetSpreadW : targetSpreadW / 2));
+      const singleH = Math.max(240, Math.floor(targetH));
+
+      return { singleW, singleH, isPortrait };
+    }
+
+    function paintPageToDOM(pageNum) {
+      const source = pageCanvases[pageNum];
+      const target = document.getElementById(`canvas-${pageNum}`);
+      if (source && target) {
+        target.width = source.width;
+        target.height = source.height;
+        target.getContext("2d", { alpha: false }).drawImage(source, 0, 0);
+        const placeholder = document.getElementById(`ph-${pageNum}`);
+        if (placeholder) placeholder.remove();
+      }
+    }
+
+    async function renderPage(pageNum, scale) {
+      if (pageNum < 1 || pageNum > totalPages) return;
+      if ((renderedScales[pageNum] || 0) >= scale) return;
+      if (renderTasks[pageNum]) return renderTasks[pageNum];
+
+      renderTasks[pageNum] = (async () => {
+        try {
+          const page = await pdfDoc.getPage(pageNum);
+          const viewport = page.getViewport({ scale });
+
+          const offscreen = document.createElement("canvas");
+          offscreen.width = Math.floor(viewport.width);
+          offscreen.height = Math.floor(viewport.height);
+          const offCtx = offscreen.getContext("2d", { alpha: false });
+
+          await page.render({ canvasContext: offCtx, viewport }).promise;
+
+          pageCanvases[pageNum] = offscreen;
+          paintPageToDOM(pageNum);
+
+          const thumbImg = document.getElementById(`thumb-img-${pageNum}`);
+          if (thumbImg && !thumbImg.src) {
+            thumbImg.src = offscreen.toDataURL("image/jpeg", 0.65);
+          }
+
+          renderedScales[pageNum] = scale;
+        } finally {
+          delete renderTasks[pageNum];
+        }
+      })();
+
+      return renderTasks[pageNum];
+    }
+
+    function prioritizePages(currentOneBased, targetScale = CONFIG.fastScale) {
+      const list = [
+        currentOneBased,
+        currentOneBased + 1,
+        currentOneBased + 2,
+        currentOneBased - 1
+      ];
+      list.forEach((p) => {
+        if (p >= 1 && p <= totalPages) renderPage(p, targetScale);
+      });
+    }
+
+    async function renderRemainingInBackground() {
+      for (let p = 1; p <= totalPages; p++) {
+        await renderPage(p, CONFIG.fastScale);
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    }
+
+    function centerCoverIfNeeded(zeroBasedIndex) {
+      const flipbookEl = document.getElementById("flipbook");
+      if (!flipbookEl) return;
+      if (currentIsPortrait) {
+        flipbookEl.style.transform = "translateX(0)";
+        return;
+      }
+      if (zeroBasedIndex === 0) {
+        flipbookEl.style.transform = "translateX(-25%)";
+      } else if (totalPages % 2 === 0 && zeroBasedIndex === totalPages - 1) {
+        flipbookEl.style.transform = "translateX(25%)";
+      } else {
+        flipbookEl.style.transform = "translateX(0)";
+      }
+    }
+
+    function updateUI(zeroBasedIndex) {
+      currentPageIndex = zeroBasedIndex;
+      const current = zeroBasedIndex + 1;
+      document.getElementById("pageIndicator").textContent = `${current} / ${totalPages}`;
+      document.getElementById("prevBtn").disabled = current <= 1;
+      document.getElementById("nextBtn").disabled = current >= totalPages;
+
+      document.querySelectorAll(".thumb-item").forEach((el, idx) => {
+        el.classList.toggle("active", idx === zeroBasedIndex);
+      });
+
+      centerCoverIfNeeded(zeroBasedIndex);
+    }
+
+    function mountFlipbook(startIndex = 0) {
+      const zoomWrapper = document.getElementById("zoomWrapper");
+      if (pageFlip) {
+        try { pageFlip.destroy(); } catch (_) {}
+        pageFlip = null;
+      }
+
+      zoomWrapper.innerHTML = `<div id="flipbook"></div>`;
+      const flipbookEl = document.getElementById("flipbook");
+
+      const dims = calcDimensions();
+      currentIsPortrait = dims.isPortrait;
+
+      for (let i = 1; i <= totalPages; i++) {
+        const pageDiv = document.createElement("div");
+        pageDiv.className = "page";
+        pageDiv.innerHTML = `
+          <canvas id="canvas-${i}"></canvas>
+          <div class="page-placeholder" id="ph-${i}">Sayfa ${i}</div>
+        `;
+        flipbookEl.appendChild(pageDiv);
+      }
+
+      pageFlip = new St.PageFlip(flipbookEl, {
+        width: dims.singleW,
+        height: dims.singleH,
+        size: "fixed",
+        maxShadowOpacity: 0.45,
+        showCover: true,
+        usePortrait: dims.isPortrait,
+        startPage: startIndex,
+        flippingTime: 600,
+        swipeDistance: 25,
+        showPageCorners: true,
+        mobileScrollSupport: false
+      });
+
+      pageFlip.loadFromHTML(document.querySelectorAll(".page"));
+
+      for (let i = 1; i <= totalPages; i++) {
+        if (pageCanvases[i]) paintPageToDOM(i);
+      }
+
+      pageFlip.on("flip", (e) => {
+        playFlipSound();
+        updateUI(e.data);
+        const scale = zoomLevel > 1.2 ? CONFIG.zoomScale : CONFIG.fastScale;
+        prioritizePages(e.data + 1, scale);
+      });
+
+      updateUI(startIndex);
+    }
+
+    async function initFlipbook() {
+      try {
+        const loadingTask = pdfjsLib.getDocument(CONFIG.pdfPath);
+        pdfDoc = await loadingTask.promise;
+        totalPages = pdfDoc.numPages;
+
+        const firstPage = await pdfDoc.getPage(1);
+        const rawViewport = firstPage.getViewport({ scale: 1 });
+        pageAspectRatio = rawViewport.width / rawViewport.height;
+
+        const thumbDrawer = document.getElementById("thumbDrawer");
+        for (let i = 1; i <= totalPages; i++) {
+          const thumb = document.createElement("div");
+          thumb.className = "thumb-item" + (i === 1 ? " active" : "");
+          thumb.innerHTML = `<img id="thumb-img-${i}" alt="Sayfa ${i}" /><span>${i}</span>`;
+          thumb.addEventListener("click", () => {
+            if (pageFlip) pageFlip.flip(i - 1);
+          });
+          thumbDrawer.appendChild(thumb);
+        }
+
+        mountFlipbook(0);
+
+        await renderPage(1, CONFIG.fastScale);
+        document.getElementById("loader").classList.add("hidden");
+        updateUI(0);
+
+        prioritizePages(1, CONFIG.fastScale);
+        renderRemainingInBackground();
+      } catch (err) {
+        console.error(err);
+        document.getElementById("loader").classList.add("hidden");
+        document.getElementById("errorOverlay").classList.remove("hidden");
+      }
+    }
+
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      if (!pdfDoc) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        mountFlipbook(currentPageIndex);
+      }, 150);
+    });
+
+    const zoomWrapper = document.getElementById("zoomWrapper");
+    function applyZoom() {
+      if (zoomLevel <= 1) {
+        zoomLevel = 1;
+        panX = 0;
+        panY = 0;
+        zoomWrapper.classList.remove("is-zoomed");
+      } else {
+        zoomWrapper.classList.add("is-zoomed");
+        if (pageFlip) {
+          prioritizePages(pageFlip.getCurrentPageIndex() + 1, CONFIG.zoomScale);
+        }
+      }
+      zoomWrapper.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomLevel})`;
+    }
+
+    document.getElementById("zoomInBtn").addEventListener("click", () => {
+      zoomLevel = Math.min(2.4, +(zoomLevel + 0.35).toFixed(2));
+      applyZoom();
+    });
+
+    document.getElementById("zoomOutBtn").addEventListener("click", () => {
+      zoomLevel = Math.max(1, +(zoomLevel - 0.35).toFixed(2));
+      applyZoom();
+    });
+
+    zoomWrapper.addEventListener("dblclick", () => {
+      zoomLevel = zoomLevel > 1 ? 1 : 1.7;
+      applyZoom();
+    });
+
+    zoomWrapper.addEventListener("mousedown", (e) => {
+      if (zoomLevel <= 1) return;
+      isDragging = true;
+      startX = e.clientX - panX;
+      startY = e.clientY - panY;
+      zoomWrapper.classList.add("is-dragging");
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!isDragging) return;
+      panX = e.clientX - startX;
+      panY = e.clientY - startY;
+      zoomWrapper.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomLevel})`;
+    });
+
+    window.addEventListener("mouseup", () => {
+      isDragging = false;
+      zoomWrapper.classList.remove("is-dragging");
+    });
+
+    document.getElementById("prevBtn").addEventListener("click", () => pageFlip && pageFlip.flipPrev());
+    document.getElementById("nextBtn").addEventListener("click", () => pageFlip && pageFlip.flipNext());
+
+    document.addEventListener("keydown", (e) => {
+      if (!pageFlip) return;
+      if (e.key === "ArrowLeft") pageFlip.flipPrev();
+      if (e.key === "ArrowRight") pageFlip.flipNext();
+    });
+
+    document.getElementById("thumbsBtn").addEventListener("click", (e) => {
+      e.currentTarget.classList.toggle("active");
+      document.getElementById("thumbDrawer").classList.toggle("open");
+    });
+
+    document.getElementById("soundBtn").addEventListener("click", (e) => {
+      soundOn = !soundOn;
+      e.currentTarget.classList.toggle("active", soundOn);
+    });
+
+    document.getElementById("fullscreenBtn").addEventListener("click", () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    });
+
+    initFlipbook();
+  </script>
+</body>
+</html>
